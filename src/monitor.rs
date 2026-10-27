@@ -7,7 +7,9 @@ use std::{
     time::Duration,
 };
 
-pub const WATCHED_COMMANDS: &[&str] = &["make", "tar", "wget", "xz"];
+pub const WATCHED_COMMANDS: &[&str] = &[
+    "cargo", "ffmpeg", "git", "make", "rsync", "tar", "wget", "xz",
+];
 const MIN_RUNTIME: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
@@ -454,6 +456,14 @@ mod tests {
         assert_eq!(finished.len(), 1);
         assert_eq!(finished[0].name, "xz");
         assert_eq!(finished[0].command_line, "xz -9 file");
+    }
+
+    #[test]
+    fn watches_checklist_commands() {
+        for command in ["git", "make", "wget"] {
+            assert!(is_watched(command));
+        }
+        assert!(!is_watched("bash"));
     }
 
     #[test]
