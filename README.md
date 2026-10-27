@@ -5,9 +5,9 @@ finishes, so you can switch away from the terminal without missing the result.
 
 It watches two things:
 
-- **Shell tasks** — `cargo`, `ffmpeg`, `git`, `make`, `rsync`, `tar`, `wget`,
-  and `xz` processes discovered via `/proc`. A notification is sent when one
-  exits, provided it ran for at least 60 seconds.
+- **Shell tasks** — `cargo`, `ffmpeg`, `git pull`, `git fetch`, `make`,
+  `rsync`, `tar`, `wget`, and `xz` processes discovered via `/proc`. A
+  notification is sent when one exits, provided it ran for at least 60 seconds.
 - **opencode sessions** — top-level [opencode](https://opencode.ai) sessions
   that have finished and are waiting for input while an interactive opencode
   instance is still running in the session's directory. An opencode instance

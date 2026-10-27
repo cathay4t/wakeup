@@ -8,7 +8,15 @@ use std::{
 };
 
 pub const WATCHED_COMMANDS: &[&str] = &[
-    "cargo", "ffmpeg", "git", "make", "rsync", "tar", "wget", "xz",
+    "cargo",
+    "ffmpeg",
+    "git pull",
+    "git fetch",
+    "make",
+    "rsync",
+    "tar",
+    "wget",
+    "xz",
 ];
 const MIN_RUNTIME: Duration = Duration::from_secs(60);
 
@@ -110,16 +118,13 @@ impl Monitor {
             if self.tracked.contains_key(&pid) {
                 continue;
             }
+            let command_line = process_command_line(pid, stat, &self.proc_root);
             if is_dead(stat.state)
-                || !is_watched(&stat.comm)
-                || has_watched_ancestor(pid, &seen)
+                || !is_watched(&stat.comm, &command_line)
+                || has_watched_ancestor(pid, &seen, &self.proc_root)
             {
                 continue;
             }
-            let cmdline_path =
-                self.proc_root.join(pid.to_string()).join("cmdline");
-            let command_line = read_command_line(&cmdline_path)
-                .unwrap_or_else(|| stat.comm.clone());
             self.tracked.insert(
                 pid,
                 TrackedProcess {
@@ -151,11 +156,34 @@ impl Monitor {
     }
 }
 
-fn is_watched(comm: &str) -> bool {
-    WATCHED_COMMANDS.contains(&comm)
+fn is_watched(comm: &str, command_line: &str) -> bool {
+    WATCHED_COMMANDS.iter().any(|pattern| {
+        let mut words = pattern.split_whitespace();
+        let Some(program) = words.next() else {
+            return false;
+        };
+        if comm != program {
+            return false;
+        }
+        let mut arguments = command_line.split_whitespace().skip(1);
+        words.all(|expected| arguments.next() == Some(expected))
+    })
 }
 
-fn has_watched_ancestor(pid: u32, seen: &HashMap<u32, ProcessStat>) -> bool {
+fn process_command_line(
+    pid: u32,
+    stat: &ProcessStat,
+    proc_root: &Path,
+) -> String {
+    let path = proc_root.join(pid.to_string()).join("cmdline");
+    read_command_line(&path).unwrap_or_else(|| stat.comm.clone())
+}
+
+fn has_watched_ancestor(
+    pid: u32,
+    seen: &HashMap<u32, ProcessStat>,
+    proc_root: &Path,
+) -> bool {
     let mut current = seen.get(&pid).map(|stat| stat.ppid);
     for _ in 0..=seen.len() {
         let Some(parent) = current else {
@@ -167,7 +195,8 @@ fn has_watched_ancestor(pid: u32, seen: &HashMap<u32, ProcessStat>) -> bool {
         let Some(stat) = seen.get(&parent) else {
             return false;
         };
-        if is_watched(&stat.comm) {
+        let command_line = process_command_line(parent, stat, proc_root);
+        if is_watched(&stat.comm, &command_line) {
             return true;
         }
         current = Some(stat.ppid);
@@ -460,10 +489,28 @@ mod tests {
 
     #[test]
     fn watches_checklist_commands() {
-        for command in ["git", "make", "wget"] {
-            assert!(is_watched(command));
+        for (comm, command_line) in [
+            ("git", "git pull"),
+            ("git", "/usr/bin/git fetch"),
+            ("make", "make -j8"),
+            ("wget", "wget -c url"),
+        ] {
+            assert!(is_watched(comm, command_line));
         }
-        assert!(!is_watched("bash"));
+        assert!(!is_watched("git", "git status"));
+        assert!(!is_watched("bash", "bash -c make"));
+    }
+
+    #[test]
+    fn tracks_only_git_pull_and_fetch() {
+        let proc = FakeProc::new();
+        proc.add(100, 1, "git", 'S', 0, &["git", "status"]);
+        proc.add(101, 1, "git", 'S', 0, &["git", "pull"]);
+        proc.add(102, 1, "git", 'S', 0, &["git", "fetch"]);
+        let mut monitor = Monitor::with_proc_root(proc.root.clone());
+
+        assert!(monitor.scan_at(Duration::from_secs(10)).unwrap().is_empty());
+        assert_eq!(monitor.tracked.len(), 2);
     }
 
     #[test]
