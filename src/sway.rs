@@ -4,10 +4,11 @@ use std::{io, process::Command};
 
 use serde_json::Value;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Window {
     pub pid: u32,
     pub id: u64,
+    pub name: String,
 }
 
 #[derive(Debug, Default)]
@@ -84,7 +85,12 @@ fn collect_windows(node: &Value, windows: &mut Vec<Window>) {
         && let Some(id) = node.get("id").and_then(Value::as_u64)
         && let Ok(pid) = u32::try_from(pid)
     {
-        windows.push(Window { pid, id });
+        let name = node
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        windows.push(Window { pid, id, name });
     }
     for key in ["nodes", "floating_nodes"] {
         if let Some(children) = node.get(key).and_then(Value::as_array) {
@@ -112,6 +118,7 @@ mod tests {
                     "focused": true,
                     "pid": 1234,
                     "app_id": "foot",
+                    "name": "OC | Fix the bug",
                     "nodes": []
                 }]
             }]
@@ -121,7 +128,14 @@ mod tests {
         let windows = windows_from_tree(tree);
 
         assert_eq!(windows.focused_pid, Some(1234));
-        assert_eq!(windows.windows, vec![Window { pid: 1234, id: 63 }]);
+        assert_eq!(
+            windows.windows,
+            vec![Window {
+                pid: 1234,
+                id: 63,
+                name: "OC | Fix the bug".to_owned(),
+            }]
+        );
     }
 
     #[test]
@@ -142,7 +156,14 @@ mod tests {
         let windows = windows_from_tree(tree);
 
         assert_eq!(windows.focused_pid, Some(42));
-        assert_eq!(windows.windows, vec![Window { pid: 42, id: 7 }]);
+        assert_eq!(
+            windows.windows,
+            vec![Window {
+                pid: 42,
+                id: 7,
+                name: String::new(),
+            }]
+        );
     }
 
     #[test]
@@ -164,7 +185,14 @@ mod tests {
         let windows = windows_from_tree(tree);
 
         assert_eq!(windows.focused_pid, None);
-        assert_eq!(windows.windows, vec![Window { pid: 1234, id: 2 }]);
+        assert_eq!(
+            windows.windows,
+            vec![Window {
+                pid: 1234,
+                id: 2,
+                name: String::new(),
+            }]
+        );
     }
 
     #[test]

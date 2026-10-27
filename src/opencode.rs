@@ -203,19 +203,23 @@ impl Watcher {
                 _ => HashSet::new(),
             };
 
-        let mut window_ids = HashMap::new();
+        let mut windows_by_directory: HashMap<PathBuf, Vec<&Window>> =
+            HashMap::new();
         if let (Some(instances), Some(proc_root)) =
             (&instances, &self.proc_root)
         {
             for instance in
                 instances.iter().filter(|instance| instance.interactive)
             {
-                if let Some(window_id) =
+                if let Some(window) =
                     window_for_pid(proc_root, instance.pid, windows)
                 {
-                    window_ids
+                    let candidates = windows_by_directory
                         .entry(instance.directory.clone())
-                        .or_insert(window_id);
+                        .or_default();
+                    if !candidates.iter().any(|known| known.id == window.id) {
+                        candidates.push(window);
+                    }
                 }
             }
         }
@@ -226,7 +230,10 @@ impl Watcher {
             active.insert(status.id.clone());
             let directory = directory_key(Path::new(&status.directory));
             let session_focused = focused_directories.contains(&directory);
-            let window_id = window_ids.get(&directory).copied();
+            let window_id =
+                windows_by_directory.get(&directory).and_then(|candidates| {
+                    session_window_id(&status.title, candidates)
+                });
             let next = match self.states.get(&status.id) {
                 None if status.idle => State::Idle {
                     latest_user: status.latest_user.clone(),
@@ -375,17 +382,17 @@ fn is_in_window(proc_root: &Path, pid: u32, window_pid: u32) -> bool {
     false
 }
 
-fn window_for_pid(
+fn window_for_pid<'a>(
     proc_root: &Path,
     pid: u32,
-    windows: &[Window],
-) -> Option<u64> {
+    windows: &'a [Window],
+) -> Option<&'a Window> {
     let mut current = pid;
     for _ in 0..=64 {
         if let Some(window) =
             windows.iter().find(|window| window.pid == current)
         {
-            return Some(window.id);
+            return Some(window);
         }
         if current <= 1 {
             return None;
@@ -397,6 +404,27 @@ fn window_for_pid(
         current = parent;
     }
     None
+}
+
+fn session_window_id(title: &str, windows: &[&Window]) -> Option<u64> {
+    let expected = terminal_title(title);
+    if let Some(window) = windows.iter().find(|window| window.name == expected)
+    {
+        return Some(window.id);
+    }
+    match windows {
+        [window] => Some(window.id),
+        _ => None,
+    }
+}
+
+fn terminal_title(title: &str) -> String {
+    if title.chars().count() > 40 {
+        let truncated: String = title.chars().take(37).collect();
+        format!("OC | {truncated}…")
+    } else {
+        format!("OC | {title}")
+    }
 }
 
 fn process_parent(proc_root: &Path, pid: u32) -> Option<u32> {
@@ -788,12 +816,27 @@ mod tests {
         proc.add(5, 1, "foot", 'S', &project);
         proc.add(6, 5, "bash", 'S', &project);
         proc.add(10, 6, "opencode", 'S', &project);
-        let windows = [Window { pid: 5, id: 63 }];
+        let windows = [Window {
+            pid: 5,
+            id: 63,
+            name: "OC | Fix the bug".to_owned(),
+        }];
 
-        assert_eq!(window_for_pid(&proc.root, 10, &windows), Some(63));
+        assert_eq!(
+            window_for_pid(&proc.root, 10, &windows).map(|window| window.id),
+            Some(63)
+        );
         assert_eq!(window_for_pid(&proc.root, 10, &[]), None);
         assert_eq!(
-            window_for_pid(&proc.root, 10, &[Window { pid: 99, id: 7 }]),
+            window_for_pid(
+                &proc.root,
+                10,
+                &[Window {
+                    pid: 99,
+                    id: 7,
+                    name: String::new(),
+                }]
+            ),
             None
         );
     }
@@ -826,10 +869,111 @@ mod tests {
         );
 
         let ready = watcher
-            .scan_with_windows(None, &[Window { pid: 5, id: 63 }])
+            .scan_with_windows(
+                None,
+                &[Window {
+                    pid: 5,
+                    id: 63,
+                    name: "OC | Fix the bug".to_owned(),
+                }],
+            )
             .unwrap();
         assert_eq!(ready.len(), 1);
         assert_eq!(ready[0].window_id, Some(63));
+    }
+
+    #[test]
+    fn disambiguates_sessions_sharing_a_directory_by_terminal_title() {
+        let proc = FakeProc::new();
+        let project = proc.root.join("project");
+        fs::create_dir_all(&project).unwrap();
+        proc.add(5, 1, "foot", 'S', &project);
+        proc.add(6, 5, "bash", 'S', &project);
+        proc.add(10, 6, "opencode", 'S', &project);
+        proc.add(7, 1, "foot", 'S', &project);
+        proc.add(8, 7, "bash", 'S', &project);
+        proc.add(11, 8, "opencode", 'S', &project);
+
+        let db = TestDb::new();
+        for (id, title) in [("first", "Fix the bug"), ("second", "Run tests")] {
+            db.session(id, None, project.to_str().unwrap(), title);
+            db.message(&format!("{id}-user"), id, 1, user_message());
+            db.message(
+                &format!("{id}-assistant"),
+                id,
+                2,
+                &assistant_message(&format!("{id}-user"), None, None),
+            );
+        }
+        let mut watcher =
+            Watcher::for_test_with_proc(db.path.clone(), proc.root.clone());
+
+        assert!(watcher.scan_at(None).unwrap().is_empty());
+        for (id, _) in [("first", "Fix the bug"), ("second", "Run tests")] {
+            db.update_message(
+                &format!("{id}-assistant"),
+                &assistant_message(
+                    &format!("{id}-user"),
+                    Some("stop"),
+                    Some(3),
+                ),
+            );
+        }
+
+        let windows = [
+            Window {
+                pid: 5,
+                id: 63,
+                name: "OC | Fix the bug".to_owned(),
+            },
+            Window {
+                pid: 7,
+                id: 64,
+                name: "OC | Run tests".to_owned(),
+            },
+        ];
+        let mut ready = watcher.scan_with_windows(None, &windows).unwrap();
+        ready.sort_by(|left, right| left.title.cmp(&right.title));
+
+        assert_eq!(ready.len(), 2);
+        assert_eq!(ready[0].title, "Fix the bug");
+        assert_eq!(ready[0].window_id, Some(63));
+        assert_eq!(ready[1].title, "Run tests");
+        assert_eq!(ready[1].window_id, Some(64));
+    }
+
+    #[test]
+    fn leaves_window_unset_when_shared_directory_title_is_unknown() {
+        let windows = [
+            Window {
+                pid: 5,
+                id: 63,
+                name: "OC | Fix the bug".to_owned(),
+            },
+            Window {
+                pid: 7,
+                id: 64,
+                name: "OC | Run tests".to_owned(),
+            },
+        ];
+        let candidates: Vec<&Window> = windows.iter().collect();
+
+        assert_eq!(session_window_id("Other work", &candidates), None);
+        assert_eq!(session_window_id("Other work", &[&windows[0]]), Some(63));
+    }
+
+    #[test]
+    fn builds_terminal_title_with_opencode_truncation() {
+        assert_eq!(terminal_title("Fix the bug"), "OC | Fix the bug");
+
+        let forty = "a".repeat(40);
+        assert_eq!(terminal_title(&forty), format!("OC | {forty}"));
+
+        let forty_one = "a".repeat(41);
+        assert_eq!(
+            terminal_title(&forty_one),
+            format!("OC | {}…", "a".repeat(37))
+        );
     }
 
     #[test]
