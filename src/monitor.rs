@@ -10,8 +10,6 @@ use std::{
 pub const WATCHED_COMMANDS: &[&str] = &[
     "cargo",
     "ffmpeg",
-    "git pull",
-    "git fetch",
     "make",
     "rsync",
     "tar",
@@ -490,19 +488,18 @@ mod tests {
     #[test]
     fn watches_checklist_commands() {
         for (comm, command_line) in [
-            ("git", "git pull"),
-            ("git", "/usr/bin/git fetch"),
             ("make", "make -j8"),
             ("wget", "wget -c url"),
+            ("cargo", "cargo build"),
+            ("ffmpeg", "ffmpeg -i in out"),
         ] {
             assert!(is_watched(comm, command_line));
         }
-        assert!(!is_watched("git", "git status"));
         assert!(!is_watched("bash", "bash -c make"));
     }
 
     #[test]
-    fn tracks_only_git_pull_and_fetch() {
+    fn does_not_track_git() {
         let proc = FakeProc::new();
         proc.add(100, 1, "git", 'S', 0, &["git", "status"]);
         proc.add(101, 1, "git", 'S', 0, &["git", "pull"]);
@@ -510,7 +507,7 @@ mod tests {
         let mut monitor = Monitor::with_proc_root(proc.root.clone());
 
         assert!(monitor.scan_at(Duration::from_secs(10)).unwrap().is_empty());
-        assert_eq!(monitor.tracked.len(), 2);
+        assert!(monitor.tracked.is_empty());
     }
 
     #[test]
