@@ -2,18 +2,35 @@
 
 use std::{io, process::Command, thread, time::Duration};
 
-use crate::{monitor::FinishedTask, opencode::ReadySession};
+use crate::{
+    codex::ReadySession as CodexSession, monitor::FinishedTask,
+    opencode::ReadySession as OpencodeSession,
+};
 
 pub fn send_task(task: &FinishedTask) -> io::Result<()> {
     let (summary, body) = task_message(task);
     send(&summary, &body)
 }
 
-pub fn send_opencode(session: &ReadySession) -> io::Result<()> {
+pub fn send_opencode(session: &OpencodeSession) -> io::Result<()> {
     let (summary, body) = opencode_message(session);
-    let window_id = session.window_id;
+    send_session("opencode", summary, body, session.window_id)
+}
+
+pub fn send_codex(session: &CodexSession) -> io::Result<()> {
+    let (summary, body) = codex_message(session);
+    send_session("Codex", summary, body, session.window_id)
+}
+
+fn send_session(
+    agent: &'static str,
+    summary: String,
+    body: String,
+    window_id: Option<u64>,
+) -> io::Result<()> {
+    let thread_name = format!("wakeup-{}-notification", agent.to_lowercase());
     thread::Builder::new()
-        .name("wakeup-opencode-notification".to_owned())
+        .name(thread_name)
         .spawn(move || {
             let result = match window_id {
                 Some(window_id) => {
@@ -22,7 +39,7 @@ pub fn send_opencode(session: &ReadySession) -> io::Result<()> {
                 None => send(&summary, &body),
             };
             if let Err(error) = result {
-                eprintln!("wakeup: failed to notify about opencode: {error}");
+                eprintln!("wakeup: failed to notify about {agent}: {error}");
             }
         })
         .map(|_| ())
@@ -93,9 +110,16 @@ fn task_message(task: &FinishedTask) -> (String, String) {
     )
 }
 
-fn opencode_message(session: &ReadySession) -> (String, String) {
+fn opencode_message(session: &OpencodeSession) -> (String, String) {
     (
         "opencode is waiting for input".to_owned(),
+        format!("{}\n{}", session.title, session.directory),
+    )
+}
+
+fn codex_message(session: &CodexSession) -> (String, String) {
+    (
+        "Codex is waiting for input".to_owned(),
         format!("{}\n{}", session.title, session.directory),
     )
 }
@@ -141,7 +165,7 @@ mod tests {
 
     #[test]
     fn opencode_message_contains_session_context() {
-        let session = ReadySession {
+        let session = OpencodeSession {
             title: "Fix the build".to_owned(),
             directory: "/home/user/project".to_owned(),
             window_id: None,
@@ -151,6 +175,20 @@ mod tests {
 
         assert_eq!(summary, "opencode is waiting for input");
         assert_eq!(body, "Fix the build\n/home/user/project");
+    }
+
+    #[test]
+    fn codex_message_contains_session_context() {
+        let session = CodexSession {
+            title: "Add Codex support".to_owned(),
+            directory: "/home/user/project".to_owned(),
+            window_id: None,
+        };
+
+        let (summary, body) = codex_message(&session);
+
+        assert_eq!(summary, "Codex is waiting for input");
+        assert_eq!(body, "Add Codex support\n/home/user/project");
     }
 
     #[test]

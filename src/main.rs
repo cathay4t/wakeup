@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+mod agent;
+mod codex;
 mod monitor;
 mod notify;
 mod opencode;
@@ -13,19 +15,21 @@ use std::{
 use monitor::{Monitor, WATCHED_COMMANDS};
 
 const TASK_POLL_INTERVAL: Duration = Duration::from_secs(30);
-const OPENCODE_POLL_INTERVAL: Duration = Duration::from_secs(5);
+const AGENT_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 fn main() {
     eprintln!(
-        "wakeup: monitoring {} every {}s and opencode every {}s",
+        "wakeup: monitoring {} every {}s, opencode and Codex every {}s",
         WATCHED_COMMANDS.join(", "),
         TASK_POLL_INTERVAL.as_secs(),
-        OPENCODE_POLL_INTERVAL.as_secs()
+        AGENT_POLL_INTERVAL.as_secs()
     );
 
     let mut monitor = Monitor::new();
     let mut opencode = opencode::Watcher::new();
+    let mut codex = codex::Watcher::new();
     let mut last_opencode_error = None;
+    let mut last_codex_error = None;
     let mut last_task_scan: Option<Instant> = None;
     loop {
         if last_task_scan
@@ -69,6 +73,26 @@ fn main() {
             }
         }
 
-        thread::sleep(OPENCODE_POLL_INTERVAL);
+        match codex.scan() {
+            Ok(ready) => {
+                last_codex_error = None;
+                for session in ready {
+                    if let Err(error) = notify::send_codex(&session) {
+                        eprintln!(
+                            "wakeup: failed to notify about Codex: {error}"
+                        );
+                    }
+                }
+            }
+            Err(error) => {
+                let message = error.to_string();
+                if last_codex_error.as_deref() != Some(message.as_str()) {
+                    eprintln!("wakeup: failed to monitor Codex: {message}");
+                    last_codex_error = Some(message);
+                }
+            }
+        }
+
+        thread::sleep(AGENT_POLL_INTERVAL);
     }
 }
