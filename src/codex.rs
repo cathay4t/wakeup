@@ -745,6 +745,31 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_interactive_codex_launched_through_wrapper() {
+        let proc = FakeProc::new();
+        let project = proc.root.join("project");
+        fs::create_dir_all(&project).unwrap();
+        proc.add(5, 1, "foot", 'S', &project);
+        proc.add(6, 5, "bash", 'S', &project);
+        proc.add(7, 6, "ocodex", 'S', &project);
+        proc.add(8, 7, "ollama", 'S', &project);
+        proc.add(10, 8, "codex", 'S', &project);
+
+        let db = TestDatabases::new();
+        db.thread("root", "cli", project.to_str().unwrap(), "Fix the bug");
+        db.turn("root", "turn-1", 1, "inProgress");
+        let mut watcher = Watcher::for_databases(
+            db.state_path.clone(),
+            db.history_path.clone(),
+            Some(proc.root.clone()),
+        );
+
+        assert!(watcher.scan_at(None).unwrap().is_empty());
+        db.update_turn("root", "turn-1", "completed");
+        assert_eq!(watcher.scan_at(None).unwrap().len(), 1);
+    }
+
+    #[test]
     fn suppresses_notification_when_codex_window_is_focused() {
         let proc = FakeProc::new();
         let project = proc.root.join("project");

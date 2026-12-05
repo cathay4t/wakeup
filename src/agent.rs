@@ -7,27 +7,23 @@ use std::{
 
 use crate::sway::Window;
 
+const SHELL_COMMANDS: &[&str] = &[
+    "bash", "csh", "dash", "elvish", "fish", "ksh", "mksh", "nu", "sh",
+    "xonsh", "zsh",
+];
+
 const TERMINAL_COMMANDS: &[&str] = &[
     "alacritty",
-    "bash",
-    "csh",
-    "dash",
-    "elvish",
-    "fish",
     "foot",
     "gnome-terminal",
     "gnome-terminal-server",
     "guake",
     "kitty",
     "konsole",
-    "ksh",
     "lxterminal",
-    "mksh",
-    "nu",
     "qterminal",
     "rxvt",
     "screen",
-    "sh",
     "st",
     "terminator",
     "terminology",
@@ -37,9 +33,7 @@ const TERMINAL_COMMANDS: &[&str] = &[
     "wezterm",
     "wezterm-gui",
     "xfce4-terminal",
-    "xonsh",
     "xterm",
-    "zsh",
 ];
 
 #[derive(Clone, Debug)]
@@ -70,7 +64,7 @@ pub fn running_instances(
             instances.push(Instance {
                 pid,
                 directory: directory_key(&directory),
-                interactive: parent_is_terminal(proc_root, pid),
+                interactive: has_interactive_ancestor(proc_root, pid),
             });
         }
     }
@@ -125,16 +119,34 @@ pub fn directory_key(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn parent_is_terminal(proc_root: &Path, pid: u32) -> bool {
-    let Some(parent) = process_parent(proc_root, pid) else {
-        return false;
-    };
-    is_terminal_process(&proc_root.join(parent.to_string()))
+fn has_interactive_ancestor(proc_root: &Path, pid: u32) -> bool {
+    let mut current = pid;
+    for hop in 0..=64 {
+        let Some(parent) = process_parent(proc_root, current) else {
+            return false;
+        };
+        if parent == current || parent <= 1 {
+            return false;
+        }
+        let process = proc_root.join(parent.to_string());
+        if is_shell_process(&process)
+            || (hop == 0 && is_terminal_process(&process))
+        {
+            return true;
+        }
+        current = parent;
+    }
+    false
 }
 
 fn is_terminal_process(proc_path: &Path) -> bool {
     process_program(proc_path)
         .is_some_and(|name| TERMINAL_COMMANDS.contains(&name.as_str()))
+}
+
+fn is_shell_process(proc_path: &Path) -> bool {
+    process_program(proc_path)
+        .is_some_and(|name| SHELL_COMMANDS.contains(&name.as_str()))
 }
 
 fn process_program(proc_path: &Path) -> Option<String> {

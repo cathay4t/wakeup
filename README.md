@@ -11,8 +11,9 @@ It watches three things:
 - **opencode sessions** - top-level [opencode](https://opencode.ai) sessions
   that have finished and are waiting for input while an interactive opencode
   instance is still running in the session's directory. An opencode instance
-  counts as interactive only when its parent process is a terminal or shell, so
-  sessions started by automation tools (such as `weiran`) are ignored. A
+  counts as interactive only when it runs under a terminal, directly or through
+  shell-launched wrappers, so sessions started by automation tools (such as
+  `weiran`) are ignored while wrapper-launched sessions are still detected. A
   notification is sent immediately when the result arrives, unless the
   session's opencode window is focused. If the window was focused when the
   result arrived, no notification is sent for that turn. Clicking the
