@@ -53,6 +53,11 @@ The binary is written to `target/release/wakeup`.
 ./target/release/wakeup
 ```
 
+The program takes no command-line arguments and enforces a single running
+instance. In particular, do not configure a Codex `notify` hook to invoke
+`wakeup`; Codex sessions are monitored directly. An unexpected argument is
+rejected instead of silently starting another daemon.
+
 The process checks opencode and Codex every 5 seconds and shell tasks every 30
 seconds, and logs to stderr. It does not fork into the background, so run it
 under your init system or a terminal multiplexer.
