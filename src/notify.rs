@@ -2,19 +2,11 @@
 
 use std::{io, process::Command, thread, time::Duration};
 
-use crate::{
-    codex::ReadySession as CodexSession, monitor::FinishedTask,
-    opencode::ReadySession as OpencodeSession,
-};
+use crate::{codex::ReadySession as CodexSession, monitor::FinishedTask};
 
 pub fn send_task(task: &FinishedTask) -> io::Result<()> {
     let (summary, body) = task_message(task);
     send(&summary, &body)
-}
-
-pub fn send_opencode(session: &OpencodeSession) -> io::Result<()> {
-    let (summary, body) = opencode_message(session);
-    send_session("opencode", summary, body, session.window_id)
 }
 
 pub fn send_codex(session: &CodexSession) -> io::Result<()> {
@@ -110,13 +102,6 @@ fn task_message(task: &FinishedTask) -> (String, String) {
     )
 }
 
-fn opencode_message(session: &OpencodeSession) -> (String, String) {
-    (
-        "opencode is waiting for input".to_owned(),
-        format!("{}\n{}", session.title, session.directory),
-    )
-}
-
 fn codex_message(session: &CodexSession) -> (String, String) {
     (
         "Codex is waiting for input".to_owned(),
@@ -161,20 +146,6 @@ mod tests {
 
         assert_eq!(summary, "wget finished (1m 01s)");
         assert_eq!(body, "Command: wget -c https://example.com/file");
-    }
-
-    #[test]
-    fn opencode_message_contains_session_context() {
-        let session = OpencodeSession {
-            title: "Fix the build".to_owned(),
-            directory: "/home/user/project".to_owned(),
-            window_id: None,
-        };
-
-        let (summary, body) = opencode_message(&session);
-
-        assert_eq!(summary, "opencode is waiting for input");
-        assert_eq!(body, "Fix the build\n/home/user/project");
     }
 
     #[test]
