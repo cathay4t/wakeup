@@ -20,11 +20,10 @@ It watches three things:
   notification switches to the session's window (Sway only, when the window can
   be identified).
 - **Codex sessions** - top-level interactive Codex CLI sessions that have
-  finished a turn and are waiting for input. Wakeup reads the session and turn
-  state from Codex's versioned `state_*.sqlite` and
-  `thread_history_*.sqlite` databases under `$CODEX_HOME` (default:
-  `~/.codex`), ignores Codex subagents, and applies the same focused-window and
-  Sway switching behavior as opencode.
+  finished a turn or need user action and are waiting for input. Wakeup watches
+  the Codex window title: Codex prefixes it with an animated Braille spinner
+  while working and removes the spinner when it is waiting for input. It
+  applies the same focused-window and Sway switching behavior as opencode.
 
 Notifications are delivered through `notify-send`, with the application name
 `wakeup`.
@@ -35,10 +34,10 @@ Notifications are delivered through `notify-send`, with the application name
 - `notify-send` from libnotify
 - Rust 1.99 or newer (edition 2024)
 - `opencode` on `PATH` for session monitoring (optional)
-- `codex` with SQLite state/history persistence for Codex session monitoring
-  (optional)
-- `swaymsg` on `PATH` to suppress notifications for focused agent windows
-  (optional, Sway only)
+- `codex` with terminal-title activity indicators and progress animations
+  enabled (the default) for Codex session monitoring (optional)
+- `swaymsg` on `PATH` for Codex session monitoring and focused-window detection
+  (Sway only; required for Codex monitoring)
 
 ## Build
 
@@ -62,6 +61,10 @@ rejected instead of silently starting another daemon.
 The process checks opencode and Codex every 5 seconds and shell tasks every 30
 seconds, and logs to stderr. It does not fork into the background, so run it
 under your init system or a terminal multiplexer.
+
+Codex notifications rely on the `activity` terminal-title item and progress
+animations. Removing that item from `tui.terminal_title` or disabling
+`tui.animations`/`tui.effects.progress` disables waiting-for-input detection.
 
 ## License
 
