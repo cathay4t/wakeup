@@ -4,6 +4,7 @@ mod agent;
 mod codex;
 mod monitor;
 mod notify;
+mod opencode;
 mod sway;
 
 use std::{
@@ -21,7 +22,7 @@ use std::{
 use monitor::{Monitor, WATCHED_COMMANDS};
 
 const TASK_POLL_INTERVAL: Duration = Duration::from_secs(30);
-const CODEX_POLL_INTERVAL: Duration = Duration::from_secs(5);
+const AGENT_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const EXIT_ERROR: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 
@@ -62,14 +63,16 @@ fn validate_args(
 
 fn run_daemon() {
     eprintln!(
-        "wakeup: monitoring {} every {}s, Codex every {}s",
+        "wakeup: monitoring {} every {}s, opencode and Codex every {}s",
         WATCHED_COMMANDS.join(", "),
         TASK_POLL_INTERVAL.as_secs(),
-        CODEX_POLL_INTERVAL.as_secs()
+        AGENT_POLL_INTERVAL.as_secs()
     );
 
     let mut monitor = Monitor::new();
+    let mut opencode = opencode::Watcher::new();
     let mut codex = codex::Watcher::new();
+    let mut last_opencode_error = None;
     let mut last_codex_error = None;
     let mut last_task_scan: Option<Instant> = None;
     loop {
@@ -94,6 +97,26 @@ fn run_daemon() {
             last_task_scan = Some(Instant::now());
         }
 
+        match opencode.scan() {
+            Ok(ready) => {
+                last_opencode_error = None;
+                for session in ready {
+                    if let Err(error) = notify::send_opencode(&session) {
+                        eprintln!(
+                            "wakeup: failed to notify about opencode: {error}"
+                        );
+                    }
+                }
+            }
+            Err(error) => {
+                let message = error.to_string();
+                if last_opencode_error.as_deref() != Some(message.as_str()) {
+                    eprintln!("wakeup: failed to monitor opencode: {message}");
+                    last_opencode_error = Some(message);
+                }
+            }
+        }
+
         match codex.scan() {
             Ok(ready) => {
                 last_codex_error = None;
@@ -114,7 +137,7 @@ fn run_daemon() {
             }
         }
 
-        thread::sleep(CODEX_POLL_INTERVAL);
+        thread::sleep(AGENT_POLL_INTERVAL);
     }
 }
 
