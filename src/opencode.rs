@@ -24,42 +24,51 @@ const STATUS_QUERY: &str = r#"
 SELECT
     s.id,
     s.directory,
-    s.title,
-    json_extract(m.data, '$.role'),
-    json_extract(m.data, '$.finish'),
-    json_extract(m.data, '$.time.completed'),
-    json_extract(m.data, '$.parentID'),
-    (
-        SELECT mu.id
-        FROM message mu
-        WHERE mu.session_id = s.id
-          AND json_extract(mu.data, '$.role') = 'user'
-        ORDER BY mu.time_created DESC, mu.id DESC
-        LIMIT 1
-    ),
-    (
-        SELECT COUNT(*)
-        FROM part p
-        WHERE p.message_id = m.id
-          AND json_extract(p.data, '$.type') = 'tool'
-          AND COALESCE(
-              json_extract(p.data, '$.metadata.providerExecuted'),
-              0
-          ) = 0
-          AND NOT (
-              json_extract(p.data, '$.state.status') = 'error'
-              AND COALESCE(
-                  json_extract(p.data, '$.state.metadata.interrupted'),
-                  0
-              ) = 1
-          )
-    )
-FROM session s
-JOIN message m ON m.id = (
+    COALESCE(s.title, ''),
+    CASE
+        WHEN m.type = 'idle'
+         AND COALESCE((
+             SELECT COUNT(*)
+             FROM (
+                 SELECT p.data AS data
+                 FROM session_part p
+                 WHERE p.message_id = a.id
+                   AND p.type = 'tool'
+                 UNION ALL
+                 SELECT c.value AS data
+                 FROM json_each(a.data, '$.content') c
+                 WHERE json_extract(c.value, '$.type') = 'tool'
+             ) tool
+             WHERE COALESCE(json_extract(tool.data, '$.executed'), 0) = 0
+               AND NOT (
+                   json_extract(tool.data, '$.state.status') = 'error'
+                   AND COALESCE(
+                       json_extract(
+                           tool.data,
+                           '$.state.metadata.interrupted'
+                       ),
+                       0
+                   ) = 1
+               )
+         ), 0) = 0
+        THEN 1
+        ELSE 0
+    END,
+    CASE WHEN m.type = 'idle' THEN m.id END
+FROM session_v2 s
+JOIN session_message m ON m.id = (
     SELECT m2.id
-    FROM message m2
+    FROM session_message m2
     WHERE m2.session_id = s.id
-    ORDER BY m2.time_created DESC, m2.id DESC
+    ORDER BY m2.seq DESC
+    LIMIT 1
+)
+LEFT JOIN session_message a ON a.id = (
+    SELECT a2.id
+    FROM session_message a2
+    WHERE a2.session_id = s.id
+      AND a2.type = 'assistant'
+    ORDER BY a2.seq DESC
     LIMIT 1
 )
 WHERE s.parent_id IS NULL
@@ -76,7 +85,7 @@ pub struct ReadySession {
 #[derive(Clone, Debug)]
 enum State {
     Busy,
-    Idle { latest_user: Option<String> },
+    Idle { idle_message: Option<String> },
 }
 
 struct SessionStatus {
@@ -84,7 +93,7 @@ struct SessionStatus {
     title: String,
     directory: String,
     idle: bool,
-    latest_user: Option<String>,
+    idle_message: Option<String>,
 }
 
 pub struct Watcher {
@@ -202,7 +211,7 @@ impl Watcher {
                 });
             let next = match self.states.get(&status.id) {
                 None if status.idle => State::Idle {
-                    latest_user: status.latest_user.clone(),
+                    idle_message: status.idle_message.clone(),
                 },
                 None => State::Busy,
                 Some(State::Busy) if status.idle => {
@@ -214,12 +223,12 @@ impl Watcher {
                         });
                     }
                     State::Idle {
-                        latest_user: status.latest_user.clone(),
+                        idle_message: status.idle_message.clone(),
                     }
                 }
                 Some(State::Busy) => State::Busy,
-                Some(State::Idle { latest_user })
-                    if status.idle && latest_user != &status.latest_user =>
+                Some(State::Idle { idle_message })
+                    if status.idle && idle_message != &status.idle_message =>
                 {
                     if !session_focused {
                         ready.push(ReadySession {
@@ -229,12 +238,12 @@ impl Watcher {
                         });
                     }
                     State::Idle {
-                        latest_user: status.latest_user.clone(),
+                        idle_message: status.idle_message.clone(),
                     }
                 }
-                Some(State::Idle { latest_user }) if status.idle => {
+                Some(State::Idle { idle_message }) if status.idle => {
                     State::Idle {
-                        latest_user: latest_user.clone(),
+                        idle_message: idle_message.clone(),
                     }
                 }
                 Some(State::Idle { .. }) => State::Busy,
@@ -305,28 +314,15 @@ fn read_statuses(connection: &Connection) -> io::Result<Vec<SessionStatus>> {
         .map_err(io::Error::other)?;
     let rows = statement
         .query_map([], |row| {
-            let role: Option<String> = row.get(3)?;
-            let finish: Option<String> = row.get(4)?;
-            let completed: Option<i64> = row.get(5)?;
-            let parent_id: Option<String> = row.get(6)?;
-            let latest_user_id: Option<String> = row.get(7)?;
-            let pending_tools: i64 = row.get(8)?;
-
-            let idle = role.as_deref() == Some("assistant")
-                && completed.is_some()
-                && finish.as_deref().is_some_and(|finish| {
-                    finish != "tool-calls" && finish != "unknown"
-                })
-                && parent_id.is_some()
-                && parent_id == latest_user_id
-                && pending_tools == 0;
+            let idle: i64 = row.get(3)?;
+            let idle_message: Option<String> = row.get(4)?;
 
             Ok(SessionStatus {
                 id: row.get(0)?,
                 directory: row.get(1)?,
                 title: row.get(2)?,
-                idle,
-                latest_user: latest_user_id,
+                idle: idle != 0,
+                idle_message,
             })
         })
         .map_err(io::Error::other)?;
@@ -342,10 +338,12 @@ fn discover_database() -> PathBuf {
 }
 
 fn opencode_database_path() -> Option<PathBuf> {
-    let output = Command::new("opencode")
-        .args(["db", "path"])
-        .output()
-        .ok()?;
+    database_path_from_command(&["debug", "paths", "db"])
+        .or_else(|| database_path_from_command(&["db", "path"]))
+}
+
+fn database_path_from_command(args: &[&str]) -> Option<PathBuf> {
+    let output = Command::new("opencode").args(args).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -382,6 +380,7 @@ fn default_database_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use std::{
+        cell::Cell,
         fs,
         sync::atomic::{AtomicU32, Ordering},
     };
@@ -393,6 +392,7 @@ mod tests {
     struct TestDb {
         path: PathBuf,
         connection: Connection,
+        next_seq: Cell<i64>,
     }
 
     impl TestDb {
@@ -407,30 +407,47 @@ mod tests {
             connection
                 .execute_batch(
                     "
-                    CREATE TABLE session (
+                    CREATE TABLE session_v2 (
                         id TEXT PRIMARY KEY,
                         parent_id TEXT,
                         directory TEXT NOT NULL,
-                        title TEXT NOT NULL,
+                        title TEXT,
                         time_archived INTEGER
                     );
-                    CREATE TABLE message (
+                    CREATE TABLE session_message (
                         id TEXT PRIMARY KEY,
                         session_id TEXT NOT NULL,
+                        type TEXT NOT NULL,
+                        seq INTEGER NOT NULL,
                         time_created INTEGER NOT NULL,
+                        time_updated INTEGER NOT NULL,
                         data TEXT NOT NULL
                     );
-                    CREATE TABLE part (
-                        id TEXT PRIMARY KEY,
+                    CREATE TABLE session_part (
                         message_id TEXT NOT NULL,
                         session_id TEXT NOT NULL,
+                        ordinal INTEGER NOT NULL,
+                        type TEXT NOT NULL,
+                        call_id TEXT,
                         time_created INTEGER NOT NULL,
-                        data TEXT NOT NULL
+                        time_updated INTEGER NOT NULL,
+                        data TEXT NOT NULL,
+                        PRIMARY KEY (message_id, ordinal)
                     );
                     ",
                 )
                 .unwrap();
-            Self { path, connection }
+            Self {
+                path,
+                connection,
+                next_seq: Cell::new(0),
+            }
+        }
+
+        fn seq(&self) -> i64 {
+            let seq = self.next_seq.get() + 1;
+            self.next_seq.set(seq);
+            seq
         }
 
         fn session(
@@ -442,7 +459,7 @@ mod tests {
         ) {
             self.connection
                 .execute(
-                    "INSERT INTO session
+                    "INSERT INTO session_v2
                      (id, parent_id, directory, title, time_archived)
                      VALUES (?1, ?2, ?3, ?4, NULL)",
                     (id, parent_id, directory, title),
@@ -451,37 +468,102 @@ mod tests {
         }
 
         fn message(&self, id: &str, session: &str, created: i64, data: &str) {
+            let value: serde_json::Value = serde_json::from_str(data).unwrap();
+            let role = value["role"].as_str().unwrap();
+            let seq = self.seq();
+            self.insert_message(id, session, role, seq, created, data);
+            if is_completed_assistant(&value) {
+                self.insert_idle(session, created);
+            }
+        }
+
+        fn insert_message(
+            &self,
+            id: &str,
+            session: &str,
+            message_type: &str,
+            seq: i64,
+            created: i64,
+            data: &str,
+        ) {
             self.connection
                 .execute(
-                    "INSERT INTO message
-                     (id, session_id, time_created, data)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    (id, session, created, data),
+                    "INSERT INTO session_message
+                     (id, session_id, type, seq, time_created, time_updated,
+                      data)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+                    (id, session, message_type, seq, created, data),
                 )
                 .unwrap();
+        }
+
+        fn insert_idle(&self, session: &str, created: i64) {
+            let id = format!("idle-{}", self.seq());
+            let seq = self.next_seq.get();
+            let data = r#"{"outcome":"succeeded"}"#;
+            self.insert_message(&id, session, "idle", seq, created, data);
         }
 
         fn update_message(&self, id: &str, data: &str) {
             self.connection
                 .execute(
-                    "UPDATE message SET data = ?1 WHERE id = ?2",
+                    "UPDATE session_message SET data = ?1 WHERE id = ?2",
                     (data, id),
                 )
                 .unwrap();
+            let value: serde_json::Value = serde_json::from_str(data).unwrap();
+            if is_completed_assistant(&value) {
+                let session: String = self
+                    .connection
+                    .query_row(
+                        "SELECT session_id FROM session_message WHERE id = ?1",
+                        [id],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                self.insert_idle(&session, 1);
+            }
         }
 
         fn tool_part(&self, id: &str, message: &str, state: &str) {
+            let session: String = self
+                .connection
+                .query_row(
+                    "SELECT session_id FROM session_message WHERE id = ?1",
+                    [message],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let ordinal: i64 = self
+                .connection
+                .query_row(
+                    "SELECT COALESCE(MAX(ordinal) + 1, 0)
+                     FROM session_part
+                     WHERE message_id = ?1",
+                    [message],
+                    |row| row.get(0),
+                )
+                .unwrap();
             let data =
                 format!(r#"{{"type":"tool","state":{{"status":"{state}"}}}}"#);
             self.connection
                 .execute(
-                    "INSERT INTO part
-                     (id, message_id, session_id, time_created, data)
-                     VALUES (?1, ?2, 'root', 1, ?3)",
-                    (id, message, data),
+                    "INSERT INTO session_part
+                     (message_id, session_id, ordinal, type, call_id,
+                      time_created, time_updated, data)
+                     VALUES (?1, ?2, ?3, 'tool', ?4, 1, 1, ?5)",
+                    (message, session, ordinal, id, data),
                 )
                 .unwrap();
         }
+    }
+
+    fn is_completed_assistant(value: &serde_json::Value) -> bool {
+        value["role"].as_str() == Some("assistant")
+            && value["time"]["completed"].is_number()
+            && value["finish"].as_str().is_some_and(|finish| {
+                finish != "tool-calls" && finish != "unknown"
+            })
     }
 
     impl Drop for TestDb {
@@ -1127,7 +1209,7 @@ mod tests {
 
         assert!(watcher.scan_at(None).unwrap().is_empty());
         db.connection
-            .execute("DELETE FROM part WHERE id = 'tool'", [])
+            .execute("DELETE FROM session_part WHERE call_id = 'tool'", [])
             .unwrap();
 
         assert_eq!(watcher.scan_at(None).unwrap().len(), 1);

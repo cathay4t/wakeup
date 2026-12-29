@@ -7,14 +7,8 @@ use std::{
     time::Duration,
 };
 
-pub const WATCHED_COMMANDS: &[&str] = &[
-    "ffmpeg",
-    "make",
-    "rsync",
-    "tar",
-    "wget",
-    "xz",
-];
+pub const WATCHED_COMMANDS: &[&str] =
+    &["ffmpeg", "make", "rsync", "tar", "wget", "xz"];
 const MIN_RUNTIME: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
