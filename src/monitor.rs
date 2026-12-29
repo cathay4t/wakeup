@@ -8,7 +8,6 @@ use std::{
 };
 
 pub const WATCHED_COMMANDS: &[&str] = &[
-    "cargo",
     "ffmpeg",
     "make",
     "rsync",
@@ -490,12 +489,17 @@ mod tests {
         for (comm, command_line) in [
             ("make", "make -j8"),
             ("wget", "wget -c url"),
-            ("cargo", "cargo build"),
+            ("rsync", "rsync -a src dst"),
             ("ffmpeg", "ffmpeg -i in out"),
         ] {
             assert!(is_watched(comm, command_line));
         }
         assert!(!is_watched("bash", "bash -c make"));
+    }
+
+    #[test]
+    fn does_not_watch_cargo() {
+        assert!(!is_watched("cargo", "cargo build"));
     }
 
     #[test]
