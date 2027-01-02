@@ -16,9 +16,10 @@ It watches three things:
   `weiran`) are ignored while wrapper-launched sessions are still detected. A
   notification is sent immediately when the result arrives, unless the
   session's opencode window is focused. If the window was focused when the
-  result arrived, no notification is sent for that turn. Clicking the
-  notification switches to the session's window (Sway only, when the window can
-  be identified).
+  result arrived, no notification is sent for that turn. Notifications are also
+  suppressed when a subagent completion wakes the top-level session. Clicking
+  the notification switches to the session's window (Sway only, when the window
+  can be identified).
 - **Codex sessions** - top-level interactive Codex CLI sessions that have
   finished a turn or need user action and are waiting for input. Wakeup watches
   the Codex window title: Codex prefixes it with an animated Braille spinner

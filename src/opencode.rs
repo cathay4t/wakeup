@@ -54,7 +54,19 @@ SELECT
         THEN 1
         ELSE 0
     END,
-    CASE WHEN m.type = 'idle' THEN m.id END
+    CASE WHEN m.type = 'idle' THEN m.id END,
+    CASE
+        WHEN (
+            SELECT json_extract(t.data, '$.metadata.source')
+            FROM session_message t
+            WHERE t.session_id = s.id
+              AND t.type IN ('user', 'synthetic')
+            ORDER BY t.seq DESC
+            LIMIT 1
+        ) = 'subagent'
+        THEN 1
+        ELSE 0
+    END
 FROM session_v2 s
 JOIN session_message m ON m.id = (
     SELECT m2.id
@@ -94,6 +106,7 @@ struct SessionStatus {
     directory: String,
     idle: bool,
     idle_message: Option<String>,
+    from_subagent: bool,
 }
 
 pub struct Watcher {
@@ -215,7 +228,7 @@ impl Watcher {
                 },
                 None => State::Busy,
                 Some(State::Busy) if status.idle => {
-                    if !session_focused {
+                    if !session_focused && !status.from_subagent {
                         ready.push(ReadySession {
                             title: status.title.clone(),
                             directory: status.directory.clone(),
@@ -230,7 +243,7 @@ impl Watcher {
                 Some(State::Idle { idle_message })
                     if status.idle && idle_message != &status.idle_message =>
                 {
-                    if !session_focused {
+                    if !session_focused && !status.from_subagent {
                         ready.push(ReadySession {
                             title: status.title.clone(),
                             directory: status.directory.clone(),
@@ -316,6 +329,7 @@ fn read_statuses(connection: &Connection) -> io::Result<Vec<SessionStatus>> {
         .query_map([], |row| {
             let idle: i64 = row.get(3)?;
             let idle_message: Option<String> = row.get(4)?;
+            let from_subagent: i64 = row.get(5)?;
 
             Ok(SessionStatus {
                 id: row.get(0)?,
@@ -323,6 +337,7 @@ fn read_statuses(connection: &Connection) -> io::Result<Vec<SessionStatus>> {
                 title: row.get(2)?,
                 idle: idle != 0,
                 idle_message,
+                from_subagent: from_subagent != 0,
             })
         })
         .map_err(io::Error::other)?;
@@ -1191,6 +1206,87 @@ mod tests {
         );
 
         assert!(watcher.scan_at(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn does_not_notify_when_subagent_completion_ends_turn() {
+        let db = TestDb::new();
+        db.session("root", None, "/tmp/project", "Fix the bug");
+        db.message("user", "root", 1, user_message());
+        db.message(
+            "assistant",
+            "root",
+            2,
+            &assistant_message("user", None, None),
+        );
+        let mut watcher = Watcher::for_test(db.path.clone());
+
+        assert!(watcher.scan_at(None).unwrap().is_empty());
+        let seq = db.seq();
+        db.insert_message(
+            "subagent-result",
+            "root",
+            "synthetic",
+            seq,
+            3,
+            r#"{"metadata":{"source":"subagent","state":"completed"},"text":"<background-result kind=\"subagent\"/>"}"#,
+        );
+        db.message(
+            "assistant-2",
+            "root",
+            4,
+            &assistant_message("subagent-result", Some("stop"), Some(5)),
+        );
+
+        assert!(watcher.scan_at(None).unwrap().is_empty());
+        assert!(watcher.scan_at(None).unwrap().is_empty());
+
+        db.message("user-3", "root", 6, user_message());
+        db.message(
+            "assistant-3",
+            "root",
+            7,
+            &assistant_message("user-3", Some("stop"), Some(8)),
+        );
+        let ready = watcher.scan_at(None).unwrap();
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].title, "Fix the bug");
+        assert!(watcher.scan_at(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn notifies_when_background_shell_command_ends_turn() {
+        let db = TestDb::new();
+        db.session("root", None, "/tmp/project", "Run tests");
+        db.message("user", "root", 1, user_message());
+        db.message(
+            "assistant",
+            "root",
+            2,
+            &assistant_message("user", None, None),
+        );
+        let mut watcher = Watcher::for_test(db.path.clone());
+
+        assert!(watcher.scan_at(None).unwrap().is_empty());
+        let seq = db.seq();
+        db.insert_message(
+            "shell-result",
+            "root",
+            "synthetic",
+            seq,
+            3,
+            r#"{"metadata":{"source":"shell","state":"completed"},"text":"<background-result kind=\"shell\"/>"}"#,
+        );
+        db.message(
+            "assistant-2",
+            "root",
+            4,
+            &assistant_message("shell-result", Some("stop"), Some(5)),
+        );
+
+        let ready = watcher.scan_at(None).unwrap();
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].title, "Run tests");
     }
 
     #[test]
